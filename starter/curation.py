@@ -10,7 +10,11 @@ def cosine_sim_matrix(A: np.ndarray, B: np.ndarray) -> np.ndarray:
     An toàn với vector không (chia cho max(||v||_2, 1e-12)).
     Ví dụ: A = [[1, 0]], B = [[1, 1], [0, 2]] -> [[0.707107, 0.0]].
     """
-    raise NotImplementedError("TODO CP3: cosine_sim_matrix")
+    a = np.asarray(A, dtype=float); b = np.asarray(B, dtype=float)
+    if a.ndim != 2 or b.ndim != 2 or a.shape[1] != b.shape[1]: raise ValueError("A and B must be 2D with equal feature dimensions")
+    an = np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-12)
+    bn = np.maximum(np.linalg.norm(b, axis=1, keepdims=True), 1e-12)
+    return (a / an) @ (b / bn).T
 
 
 def dedup_and_decontaminate(
@@ -32,7 +36,17 @@ def dedup_and_decontaminate(
     Trả về `(final_keep_mask, stats)` với `stats` gồm:
         `candidates_in`, `dropped_val_leak`, `dropped_duplicate`, `kept_final`.
     """
-    raise NotImplementedError("TODO CP3: dedup_and_decontaminate")
+    E = np.asarray(embs, dtype=float); cand = np.asarray(candidate_mask, dtype=bool).ravel(); V = np.asarray(val_embs, dtype=float)
+    if len(E) != len(cand): raise ValueError("candidate_mask length mismatch")
+    keep = np.zeros(len(E), dtype=bool); leak_n = dup_n = 0; prior = []
+    for i in np.flatnonzero(cand):
+        if len(V) and np.max(cosine_sim_matrix(E[i:i+1], V)) >= leak_thresh:
+            leak_n += 1; continue
+        if prior and np.max(cosine_sim_matrix(E[i:i+1], E[prior])) >= dup_thresh:
+            dup_n += 1; continue
+        keep[i] = True; prior.append(int(i))
+    return keep, {"candidates_in": int(cand.sum()), "dropped_val_leak": leak_n,
+                  "dropped_duplicate": dup_n, "kept_final": int(keep.sum())}
 
 
 def effective_sample_size(weights: np.ndarray) -> float:
@@ -42,7 +56,10 @@ def effective_sample_size(weights: np.ndarray) -> float:
     tổng số lượt mẫu = 1180, nhưng sum(w^2) = 980 + 2000 = 2980 -> ESS = 1180^2 / 2980 ≈ 467.25.
     Trả về 0.0 nếu mảng rỗng hoặc tổng trọng số <= 0.
     """
-    raise NotImplementedError("TODO CP3: effective_sample_size")
+    w = np.asarray(weights, dtype=float).ravel()
+    if np.any(w < 0): raise ValueError("weights must be non-negative")
+    s = float(w.sum()); sq = float(np.dot(w, w))
+    return s * s / sq if s > 0 and sq > 0 else 0.0
 
 
 def select_informative_budget(
@@ -66,4 +83,17 @@ def select_informative_budget(
            theo `u_i` GIẢM DẦN (hoà thì chỉ số `i` nhỏ hơn đứng trước).
         5. Trả về mảng bool `selected_mask` dài bằng `len(labels)`.
     """
-    raise NotImplementedError("TODO CP3: select_informative_budget")
+    import math
+    y = np.asarray(labels).ravel(); p = np.asarray(v1_probs, dtype=float).ravel(); cand = np.flatnonzero(np.asarray(keep_mask, dtype=bool).ravel())
+    if len(y) != len(p) or len(y) != len(keep_mask): raise ValueError("input lengths must match")
+    out = np.zeros(len(y), dtype=bool)
+    if len(cand) <= max(0, budget_k): out[cand] = True; return out
+    u = 1.0 - np.abs(2.0 * p - 1.0)
+    pos = sorted((int(i) for i in cand if y[i] == 1), key=lambda i: (-u[i], i))
+    neg = sorted((int(i) for i in cand if y[i] == 0), key=lambda i: (-u[i], i))
+    q = max(0, int(math.floor(budget_k * min_class_ratio)))
+    chosen = pos[:q] + neg[:q]; selected = set(chosen)
+    rest = sorted((int(i) for i in cand if int(i) not in selected), key=lambda i: (-u[i], i))
+    chosen += rest[:max(0, budget_k - len(chosen))]
+    out[chosen] = True
+    return out
